@@ -184,16 +184,30 @@ if MOCK_PKG_FAIL=1 sh "${SLIM_BIN}" status >/dev/null 2>&1; then
     fail "status should fail when pkg fails"
 fi
 
-echo "=== Unit 10: make install staging ==="
+echo "=== Unit 10: make install staging matches pkg/plist ==="
 make -C "${ROOT}" install DESTDIR="${TMP}/stage" >/dev/null
 STG="${TMP}/stage/usr/local"
 [ -x "${STG}/bin/pkg-slim" ] || fail "installed pkg-slim missing or not executable"
-[ -f "${STG}/etc/pkg.conf" ] || fail "installed pkg.conf missing"
-[ -f "${STG}/etc/pkg/daemonless-slim.available/10-docs.conf" ] || fail "10-docs.conf missing"
-[ -f "${STG}/etc/pkg/daemonless-slim.available/20-dev.conf" ] || fail "20-dev.conf missing"
-[ -f "${STG}/etc/pkg/daemonless-slim.available/30-toolchain.conf" ] || fail "30-toolchain.conf missing"
-[ -d "${STG}/etc/pkg/daemonless-slim.d" ] || fail "daemonless-slim.d dir missing"
-[ -d "${STG}/share/info" ] || fail "share/info dir missing"
+[ ! -e "${STG}/etc/pkg.conf" ] || fail "staging should not write etc/pkg.conf directly"
+plist_files="${TMP}/plist-files.txt"
+staged_files="${TMP}/staged-files.txt"
+: > "${plist_files}"
+while IFS= read -r entry; do
+    case "$entry" in
+        @dir\ *)
+            dir="${entry#@dir }"
+            [ -d "${STG}/${dir}" ] || fail "plist @dir missing: ${dir}"
+            ;;
+        @*|"") ;;
+        *)
+            [ -f "${STG}/${entry}" ] || fail "plist file missing from stage: ${entry}"
+            printf '%s\n' "${entry}" >> "${plist_files}"
+            ;;
+    esac
+done < "${ROOT}/pkg/plist"
+(cd "${STG}" && find . -type f | sed 's|^\./||' | sort) > "${staged_files}"
+sort "${plist_files}" > "${plist_files}.sorted"
+cmp -s "${plist_files}.sorted" "${staged_files}" || fail "staged files do not match pkg/plist"
 for f in "${STG}/etc/pkg/daemonless-slim.d"/*.conf; do
     [ ! -e "$f" ] || fail "daemonless-slim.d should start empty, found $f"
 done

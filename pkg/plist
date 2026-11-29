@@ -1,0 +1,9 @@
+@owner root
+@group wheel
+bin/pkg-slim
+etc/pkg/daemonless-slim.available/10-docs.conf
+etc/pkg/daemonless-slim.available/20-dev.conf
+etc/pkg/daemonless-slim.available/30-toolchain.conf
+share/pkg-slim/pkg.conf
+@dir etc/pkg/daemonless-slim.d
+@dir share/info

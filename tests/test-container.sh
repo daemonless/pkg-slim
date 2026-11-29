@@ -6,20 +6,19 @@ fail() {
     exit 1
 }
 
-echo "=== PHASE 1: Install pkg-slim and verify opt-in default (stock pkg) ==="
-if command -v make >/dev/null 2>&1; then
-    make -C /src install
-else
-    install -d /usr/local/bin \
-        /usr/local/etc \
-        /usr/local/etc/pkg/daemonless-slim.available \
-        /usr/local/etc/pkg/daemonless-slim.d \
-        /usr/local/share/info
-    install -m 755 /src/pkg-slim /usr/local/bin/pkg-slim
-    install -m 644 /src/conf/pkg.conf /usr/local/etc/pkg.conf
-    install -m 644 /src/conf/10-docs.conf /src/conf/20-dev.conf /src/conf/30-toolchain.conf \
-        /usr/local/etc/pkg/daemonless-slim.available/
-fi
+echo "=== PHASE 1: Build and install pkg-slim package and verify opt-in default ==="
+IFS= read -r expected_ver < /src/VERSION
+pkg_file=$(sh /src/pkg/build.sh /tmp)
+[ -f "$pkg_file" ] || fail "expected built package file: $pkg_file"
+pkg add "$pkg_file"
+rm -f "$pkg_file"
+install -m 644 /usr/local/share/pkg-slim/pkg.conf /usr/local/etc/pkg.conf
+
+pkg_info=$(pkg query '%n	%v	%L	%o	auto=%a' pkg-slim)
+echo "$pkg_info"
+[ "$pkg_info" = "$(printf 'pkg-slim\t%s\tBSD2CLAUSE\tdaemonless/pkg-slim\tauto=0' "$expected_ver")" ] || fail "unexpected pkg-slim metadata: $pkg_info"
+pkg check -s pkg-slim
+[ "$(pkg autoremove -n | tail -n 1)" = "Nothing to do." ] || fail "expected clean pkg autoremove -n"
 
 status_out=$(pkg-slim status)
 echo "$status_out"

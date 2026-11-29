@@ -1,0 +1,11 @@
+name: "pkg-slim"
+origin: "daemonless/pkg-slim"
+version: "%%VERSION%%"
+comment: "Opt-in FILES_IGNORE_GLOB profile manager for Daemonless containers"
+maintainer: "daemonless@daemonless.io"
+www: "https://github.com/daemonless/pkg-slim"
+abi: "FreeBSD:*:*"
+arch: "freebsd:*:*"
+prefix: "/usr/local"
+desc: "Opt-in FILES_IGNORE_GLOB profile manager for Daemonless FreeBSD containers."
+licenses: ["BSD2CLAUSE"]

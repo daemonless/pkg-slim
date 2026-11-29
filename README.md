@@ -2,7 +2,7 @@
 
 Opt-in `FILES_IGNORE_GLOB` profile manager for Daemonless FreeBSD containers.
 
-`/usr/local/etc/pkg.conf` sets `AUTOCLEAN = true;` and merges all drop-ins under `/usr/local/etc/pkg/daemonless-slim.d/*.conf` via `duplicate=merge`. `daemonless-slim.d/` starts empty so base images and multi-stage builders keep stock `pkg(8)` behavior until an image enables slimming.
+The package installs its config template at `/usr/local/share/pkg-slim/pkg.conf` (setting `AUTOCLEAN = true;` and merging `/usr/local/etc/pkg/daemonless-slim.d/*.conf` via `duplicate=merge`) with `daemonless-slim.d/` empty; container base images install it to `/usr/local/etc/pkg.conf`.
 
 ## Tiers
 
@@ -47,16 +47,24 @@ RUN pkg-slim enable docs toolchain && \
 
 # Downstream extension builder FROM postgres (cnpg-postgres, immich-postgres)
 RUN pkg-slim disable && \
-    pkg update && pkg upgrade -fy -r FreeBSD-Ports && ...
+    pkg update && pkg install -fy postgresql18-server && ...
 ```
 
-Builder stages `FROM base-core` / `base-exec` and dev images (`code-server`, `home-assistant`) need no changes because slimming is opt-in.
+`base-core` enables `docs` by default so compilers and headers stay intact unless `dev` or `toolchain` are enabled; images needing docs or man pages can run `pkg-slim disable`.
 
-## Install and test
+## Package, install, and test
 
 ```
+make pkg OUTDIR=/tmp
+pkg add /tmp/pkg-slim-*.pkg
+install -m 644 /usr/local/share/pkg-slim/pkg.conf /usr/local/etc/pkg.conf
+
 make install
+install -m 644 /usr/local/share/pkg-slim/pkg.conf /usr/local/etc/pkg.conf
+
 make lint
 make test
 make container-test
 ```
+
+Before uninstalling with `pkg delete pkg-slim`, run `pkg-slim disable` so any `90-local.conf` drop-in does not remain active.
