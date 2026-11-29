@@ -75,6 +75,7 @@ out=$(sh "${SLIM_BIN}" status)
 assert_contains "$out" "status: enabled (10-docs.conf, 20-dev.conf, 30-toolchain.conf)"
 assert_contains "$out" "  /usr/local/share/doc/*"
 assert_contains "$out" "  /usr/local/lib/*.a"
+assert_contains "$out" "  /usr/local/lib/python*/test/*"
 assert_contains "$out" "  /usr/local/llvm*/bin/*"
 
 echo "=== Unit 3: enable docs toolchain removes 20-dev.conf ==="

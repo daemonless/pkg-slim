@@ -20,6 +20,13 @@ case "${VERSION}" in
         ;;
 esac
 
+# A tagged checkout must agree with VERSION (skipped without git, e.g. a tarball).
+TAG=$(git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || true)
+if [ -n "${TAG}" ] && [ "${TAG#v}" != "${VERSION}" ]; then
+    echo "pkg/build.sh: tag ${TAG} does not match VERSION ${VERSION}" >&2
+    exit 1
+fi
+
 mkdir -p "${OUTDIR}"
 OUTDIR=$(CDPATH='' cd -- "${OUTDIR}" && pwd)
 

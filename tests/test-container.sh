@@ -81,8 +81,8 @@ do
     [ ! -e "$gone" ] || fail "expected stripped path to be absent: $gone"
 done
 
-for d in /usr/local/x86_64-portbld-freebsd*; do
-    [ ! -e "$d" ] || fail "expected cross target dir to be absent: $d"
+for d in /usr/local/x86_64-portbld-freebsd* /usr/local/lib/python*/test /usr/local/lib/python*/idlelib /usr/local/lib/python*/turtledemo; do
+    [ ! -e "$d" ] || fail "expected stripped dir to be absent: $d"
 done
 
 a_left=$(find /usr/local/llvm19 /usr/local/lib/gcc14 -name '*.a' 2>/dev/null || true)
