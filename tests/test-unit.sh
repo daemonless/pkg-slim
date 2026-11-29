@@ -1,0 +1,224 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+SLIM_BIN="${ROOT}/pkg-slim"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/pkg-slim-unit.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+export PKG_SLIM_DIR="${TMP}/usr/local/etc/pkg/daemonless-slim.d"
+export PKG_SLIM_AVAIL_DIR="${TMP}/usr/local/etc/pkg/daemonless-slim.available"
+export PKG_SLIM_INFO_DIR="${TMP}/usr/local/share/info"
+export PKG_SLIM_PKG_BIN="${TMP}/bin/pkg"
+
+mkdir -p "${TMP}/bin" "${PKG_SLIM_AVAIL_DIR}"
+cp "${ROOT}/conf/10-docs.conf" "${ROOT}/conf/20-dev.conf" "${ROOT}/conf/30-toolchain.conf" \
+    "${PKG_SLIM_AVAIL_DIR}/"
+
+cat > "${PKG_SLIM_PKG_BIN}" << 'EOF'
+#!/bin/sh
+set -eu
+if [ "${MOCK_PKG_FAIL:-0}" = "1" ]; then
+    echo "pkg: mock failure" >&2
+    exit 1
+fi
+[ "${1:-}" = "config" ] && [ "${2:-}" = "FILES_IGNORE_GLOB" ] || exit 1
+if [ "${MOCK_PKG_EMPTY:-0}" = "1" ]; then
+    exit 0
+fi
+[ -d "${PKG_SLIM_DIR}" ] || exit 0
+for f in "${PKG_SLIM_DIR}"/*.conf; do
+    [ -e "$f" ] || continue
+    awk -F'"' '/^[[:space:]]*"/ { print $2 }' "$f"
+done
+EOF
+chmod +x "${PKG_SLIM_PKG_BIN}"
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+assert_contains() {
+    haystack="$1"
+    needle="$2"
+    case "$haystack" in
+        *"$needle"*) ;;
+        *) fail "expected '$needle' in output:
+$haystack" ;;
+    esac
+}
+
+assert_not_contains() {
+    haystack="$1"
+    needle="$2"
+    case "$haystack" in
+        *"$needle"*) fail "unexpected '$needle' in output:
+$haystack" ;;
+    esac
+}
+
+echo "=== Unit 1: initial disabled status ==="
+out=$(sh "${SLIM_BIN}" status)
+assert_contains "$out" "status: disabled"
+assert_contains "$out" "patterns: 0"
+[ ! -d "${PKG_SLIM_INFO_DIR}" ] || fail "info dir should not exist yet"
+
+echo "=== Unit 2: enable defaults all three tiers and creates info dir ==="
+sh "${SLIM_BIN}" enable
+[ -L "${PKG_SLIM_DIR}/10-docs.conf" ] || fail "missing 10-docs.conf symlink"
+[ -L "${PKG_SLIM_DIR}/20-dev.conf" ] || fail "missing 20-dev.conf symlink"
+[ -L "${PKG_SLIM_DIR}/30-toolchain.conf" ] || fail "missing 30-toolchain.conf symlink"
+[ -d "${PKG_SLIM_INFO_DIR}" ] || fail "info dir not created"
+out=$(sh "${SLIM_BIN}" status)
+assert_contains "$out" "status: enabled (10-docs.conf, 20-dev.conf, 30-toolchain.conf)"
+assert_contains "$out" "  /usr/local/share/doc/*"
+assert_contains "$out" "  /usr/local/lib/*.a"
+assert_contains "$out" "  /usr/local/llvm*/bin/*"
+
+echo "=== Unit 3: enable docs toolchain removes 20-dev.conf ==="
+sh "${SLIM_BIN}" enable docs toolchain
+[ -L "${PKG_SLIM_DIR}/10-docs.conf" ] || fail "missing 10-docs.conf"
+[ ! -e "${PKG_SLIM_DIR}/20-dev.conf" ] || fail "20-dev.conf should be removed"
+[ -L "${PKG_SLIM_DIR}/30-toolchain.conf" ] || fail "missing 30-toolchain.conf"
+
+echo "=== Unit 4: enable with --ignore-dir and --ignore flags ==="
+sh "${SLIM_BIN}" enable --ignore-dir /usr/local/share/chromium/locales/ \
+    --ignore='/usr/local/llvm*/lib/LLVMPolly.so' \
+    --ignore-dir=/usr/local/share/zsh/// \
+    --ignore '/usr/local/bin/cpp[0-9]*'
+[ -f "${PKG_SLIM_DIR}/90-local.conf" ] || fail "90-local.conf missing"
+out=$(sh "${SLIM_BIN}" status)
+assert_contains "$out" "10-docs.conf, 20-dev.conf, 30-toolchain.conf, 90-local.conf"
+assert_contains "$out" "  /usr/local/share/chromium/locales/*"
+assert_contains "$out" "  /usr/local/llvm*/lib/LLVMPolly.so"
+assert_contains "$out" "  /usr/local/share/zsh/*"
+assert_contains "$out" "  /usr/local/bin/cpp[0-9]*"
+
+echo "=== Unit 5: ignore-dir and ignore append and deduplicate ==="
+sh "${SLIM_BIN}" ignore-dir /usr/local/share/zsh /usr/local/share/mime/
+sh "${SLIM_BIN}" ignore '/usr/local/bin/cpp[0-9]*' '/usr/local/bin/cpp*' '/usr/local/lib/foo.a'
+head -n 1 "${PKG_SLIM_DIR}/90-local.conf" | grep -Fq "# Managed by pkg-slim" || fail "missing managed header"
+zsh_count=$(grep -c '/usr/local/share/zsh/\*' "${PKG_SLIM_DIR}/90-local.conf")
+[ "$zsh_count" -eq 1 ] || fail "expected 1 zsh entry, got $zsh_count"
+cpp_glob_count=$(grep -Fc '/usr/local/bin/cpp[0-9]*' "${PKG_SLIM_DIR}/90-local.conf")
+[ "$cpp_glob_count" -eq 1 ] || fail "expected 1 cpp[0-9]* entry, got $cpp_glob_count"
+grep -Fq '"/usr/local/bin/cpp*",' "${PKG_SLIM_DIR}/90-local.conf" || fail "missing /usr/local/bin/cpp*"
+grep -Fq '"/usr/local/share/mime/*",' "${PKG_SLIM_DIR}/90-local.conf" || fail "missing /usr/local/share/mime/*"
+grep -Fq '"/usr/local/lib/foo.a",' "${PKG_SLIM_DIR}/90-local.conf" || fail "missing /usr/local/lib/foo.a"
+
+assert_fails() {
+    if "$@" >/dev/null 2>&1; then
+        fail "expected failure for: $*"
+    fi
+}
+
+echo "=== Unit 6: invalid inputs fail non-zero without touching 90-local.conf ==="
+before_sum=$(cksum "${PKG_SLIM_DIR}/90-local.conf")
+tab_char=$(printf '\t')
+cr_char=$(printf '\r')
+assert_fails sh "${SLIM_BIN}" ignore-dir /
+assert_fails sh "${SLIM_BIN}" ignore-dir ///
+assert_fails sh "${SLIM_BIN}" ignore-dir /usr
+assert_fails sh "${SLIM_BIN}" ignore-dir /usr/local
+assert_fails sh "${SLIM_BIN}" ignore-dir /usr/local/
+assert_fails sh "${SLIM_BIN}" ignore-dir '/usr/local/*'
+assert_fails sh "${SLIM_BIN}" ignore-dir '/usr/local/?*'
+assert_fails sh "${SLIM_BIN}" ignore-dir relative/path
+assert_fails sh "${SLIM_BIN}" ignore-dir '/usr/local/bad"quote'
+assert_fails sh "${SLIM_BIN}" ignore-dir '/usr/local/bad\slash'
+assert_fails sh "${SLIM_BIN}" ignore /
+assert_fails sh "${SLIM_BIN}" ignore '/*'
+assert_fails sh "${SLIM_BIN}" ignore '/**'
+assert_fails sh "${SLIM_BIN}" ignore '/*/*'
+assert_fails sh "${SLIM_BIN}" ignore '/?*'
+assert_fails sh "${SLIM_BIN}" ignore '//*'
+assert_fails sh "${SLIM_BIN}" ignore /usr
+assert_fails sh "${SLIM_BIN}" ignore '/usr/*'
+assert_fails sh "${SLIM_BIN}" ignore /usr/local
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/*'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/*/*'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/?*/foo'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/[a-z]/*'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/../*'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/share/../../*'
+assert_fails sh "${SLIM_BIN}" ignore 'relative/*'
+assert_fails sh "${SLIM_BIN}" ignore "/usr/local/share/${tab_char}foo/*"
+assert_fails sh "${SLIM_BIN}" ignore "/usr/local/share/${cr_char}foo/*"
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/share/${ABI}/*'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/bad"quote'
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/bad\slash'
+assert_fails sh "${SLIM_BIN}" enable bogus-tier
+assert_fails sh "${SLIM_BIN}" enable --unknown-flag
+assert_fails sh "${SLIM_BIN}" enable --ignore-dir
+assert_fails sh "${SLIM_BIN}" enable --ignore
+assert_fails sh "${SLIM_BIN}" ignore-dir
+assert_fails sh "${SLIM_BIN}" ignore
+assert_fails sh "${SLIM_BIN}" disable extra
+assert_fails sh "${SLIM_BIN}" status extra
+assert_fails sh "${SLIM_BIN}" unknowncmd
+after_sum=$(cksum "${PKG_SLIM_DIR}/90-local.conf")
+[ "$before_sum" = "$after_sum" ] || fail "90-local.conf modified on invalid input"
+
+echo "=== Unit 7: enable docs preserves 90-local.conf and 50-custom.conf ==="
+printf 'FILES_IGNORE_GLOB = [\n    "/usr/local/custom/*",\n];\n' > "${PKG_SLIM_DIR}/50-custom.conf"
+sh "${SLIM_BIN}" enable docs
+[ -L "${PKG_SLIM_DIR}/10-docs.conf" ] || fail "missing 10-docs.conf"
+[ ! -e "${PKG_SLIM_DIR}/20-dev.conf" ] || fail "20-dev.conf should be removed"
+[ ! -e "${PKG_SLIM_DIR}/30-toolchain.conf" ] || fail "30-toolchain.conf should be removed"
+[ -f "${PKG_SLIM_DIR}/90-local.conf" ] || fail "90-local.conf should be preserved"
+[ -f "${PKG_SLIM_DIR}/50-custom.conf" ] || fail "50-custom.conf should be preserved"
+
+echo "=== Unit 8: disable removes all *.conf files ==="
+sh "${SLIM_BIN}" disable
+for f in "${PKG_SLIM_DIR}"/*.conf; do
+    [ ! -e "$f" ] || fail "file left after disable: $f"
+done
+out=$(sh "${SLIM_BIN}" status)
+assert_contains "$out" "status: disabled"
+assert_contains "$out" "patterns: 0"
+
+echo "=== Unit 9: status fails closed when pkg fails ==="
+if MOCK_PKG_FAIL=1 sh "${SLIM_BIN}" status >/dev/null 2>&1; then
+    fail "status should fail when pkg fails"
+fi
+
+echo "=== Unit 10: make install staging ==="
+make -C "${ROOT}" install DESTDIR="${TMP}/stage" >/dev/null
+STG="${TMP}/stage/usr/local"
+[ -x "${STG}/bin/pkg-slim" ] || fail "installed pkg-slim missing or not executable"
+[ -f "${STG}/etc/pkg.conf" ] || fail "installed pkg.conf missing"
+[ -f "${STG}/etc/pkg/daemonless-slim.available/10-docs.conf" ] || fail "10-docs.conf missing"
+[ -f "${STG}/etc/pkg/daemonless-slim.available/20-dev.conf" ] || fail "20-dev.conf missing"
+[ -f "${STG}/etc/pkg/daemonless-slim.available/30-toolchain.conf" ] || fail "30-toolchain.conf missing"
+[ -d "${STG}/etc/pkg/daemonless-slim.d" ] || fail "daemonless-slim.d dir missing"
+[ -d "${STG}/share/info" ] || fail "share/info dir missing"
+for f in "${STG}/etc/pkg/daemonless-slim.d"/*.conf; do
+    [ ! -e "$f" ] || fail "daemonless-slim.d should start empty, found $f"
+done
+
+echo "=== Unit 11: status fails when drop-ins exist but pkg reports 0 patterns ==="
+sh "${SLIM_BIN}" enable docs
+if MOCK_PKG_EMPTY=1 sh "${SLIM_BIN}" status >/dev/null 2>&1; then
+    fail "status should fail when drop-ins are present but pkg returns 0 patterns"
+fi
+sh "${SLIM_BIN}" disable
+
+echo "=== Unit 12: ignore refuses to overwrite unmanaged 90-local.conf ==="
+printf 'FILES_IGNORE_REGEX = ["foo"];\n' > "${PKG_SLIM_DIR}/90-local.conf"
+unmanaged_sum=$(cksum "${PKG_SLIM_DIR}/90-local.conf")
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/share/zsh/*'
+[ "$(cksum "${PKG_SLIM_DIR}/90-local.conf")" = "$unmanaged_sum" ] || fail "unmanaged 90-local.conf modified"
+
+printf 'FILES_IGNORE_GLOB = ["/usr/local/lib/a"];\n' > "${PKG_SLIM_DIR}/90-local.conf"
+inline_sum=$(cksum "${PKG_SLIM_DIR}/90-local.conf")
+assert_fails sh "${SLIM_BIN}" ignore '/usr/local/share/zsh/*'
+[ "$(cksum "${PKG_SLIM_DIR}/90-local.conf")" = "$inline_sum" ] || fail "inline 90-local.conf modified"
+
+: > "${PKG_SLIM_DIR}/90-local.conf"
+sh "${SLIM_BIN}" ignore '/usr/local/share/zsh/*'
+head -n 1 "${PKG_SLIM_DIR}/90-local.conf" | grep -Fq "# Managed by pkg-slim" || fail "missing managed header after zero-byte 90-local.conf"
+grep -Fq '"/usr/local/share/zsh/*",' "${PKG_SLIM_DIR}/90-local.conf" || fail "missing zsh glob after zero-byte 90-local.conf"
+
+echo "ALL 12 UNIT TESTS PASSED"

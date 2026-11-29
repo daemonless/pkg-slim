@@ -1,0 +1,348 @@
+#!/bin/sh
+# Manage FreeBSD pkg FILES_IGNORE_GLOB drop-ins for Daemonless containers.
+set -eu
+
+PREFIX="${PKG_SLIM_PREFIX:-/usr/local}"
+PFX="${PREFIX%/}"
+SLIM_DIR="${PKG_SLIM_DIR:-${PREFIX}/etc/pkg/daemonless-slim.d}"
+AVAIL_DIR="${PKG_SLIM_AVAIL_DIR:-${PREFIX}/etc/pkg/daemonless-slim.available}"
+LOCAL_CONF="${SLIM_DIR}/90-local.conf"
+INFO_DIR="${PKG_SLIM_INFO_DIR:-${PREFIX}/share/info}"
+PKG_BIN="${PKG_SLIM_PKG_BIN:-pkg}"
+
+NL='
+'
+
+usage() {
+    cat <<'EOF'
+usage: pkg-slim <command> [options]
+
+commands:
+  enable [tiers...] [--ignore-dir <dir>] [--ignore <glob>]
+      Replace enabled runtime tiers (default: docs dev toolchain).
+      Preserves 90-local.conf and custom drop-ins. Tiers: docs, dev, toolchain.
+  ignore-dir <dir>...
+      Add <dir>/* to managed 90-local.conf.
+  ignore <glob>...
+      Add exact file or glob pattern to managed 90-local.conf.
+  disable
+      Clear all daemonless-slim.d/*.conf files (restore stock pkg).
+  status
+      Show enabled drop-ins and active FILES_IGNORE_GLOB patterns.
+EOF
+}
+
+die() {
+    printf 'pkg-slim: %s\n' "$*" >&2
+    exit 1
+}
+
+usage_err() {
+    printf 'pkg-slim: %s\n' "$*" >&2
+    usage >&2
+    exit 64
+}
+
+tier_file() {
+    case "$1" in
+        docs) printf '10-docs.conf\n' ;;
+        dev) printf '20-dev.conf\n' ;;
+        toolchain) printf '30-toolchain.conf\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+check_safe_path() {
+    kind="$1"
+    val="$2"
+    [ -n "${PFX}" ] || die "PREFIX cannot be /"
+    [ -n "$val" ] || {
+        printf 'pkg-slim: empty %s\n' "$kind" >&2
+        return 1
+    }
+    clean=$(printf '%s' "$val" | LC_ALL=C tr -d '[:cntrl:]')
+    case "$val" in
+        *"${NL}"*|*\"*|*\\*|*\$*) clean="" ;;
+    esac
+    if [ "$clean" != "$val" ]; then
+        printf 'pkg-slim: invalid character in %s: %s\n' "$kind" "$val" >&2
+        return 1
+    fi
+    case "$val" in
+        "${PFX}/"*) ;;
+        *)
+            printf 'pkg-slim: %s must be under %s/: %s\n' "$kind" "${PFX}" "$val" >&2
+            return 1
+            ;;
+    esac
+    case "$val" in
+        *//*|*/../*|*/..)
+            printf 'pkg-slim: invalid path segment in %s: %s\n' "$kind" "$val" >&2
+            return 1
+            ;;
+    esac
+}
+
+validate_glob() {
+    pat="$1"
+    check_safe_path "pattern" "$pat" || return 1
+    rel="${pat#"${PFX}/"}"
+    case "$rel" in
+        */*) ;;
+        *)
+            printf 'pkg-slim: pattern must be at least one directory below %s/: %s\n' "${PFX}" "$pat" >&2
+            return 1
+            ;;
+    esac
+    first="${rel%%/*}"
+    case "$first" in
+        ""|[\*\?\[]*)
+            printf 'pkg-slim: refusing wildcard top-level component in pattern: %s\n' "$pat" >&2
+            return 1
+            ;;
+    esac
+}
+
+normalize_dir() {
+    dir="$1"
+    [ -n "$dir" ] || {
+        printf 'pkg-slim: empty directory\n' >&2
+        return 1
+    }
+    while :; do
+        case "$dir" in
+            */) dir="${dir%/}" ;;
+            *) break ;;
+        esac
+    done
+    check_safe_path "directory" "$dir" || return 1
+    rel="${dir#"${PFX}/"}"
+    case "$rel" in
+        ""|[\*\?\[]*)
+            printf 'pkg-slim: refusing wildcard top-level directory: %s\n' "$1" >&2
+            return 1
+            ;;
+    esac
+    validate_glob "${dir}/*" || return 1
+    printf '%s/*\n' "$dir"
+}
+
+unmanaged_local() {
+    die "${LOCAL_CONF} contains unmanaged content; put custom rules in another .conf file in ${SLIM_DIR}"
+}
+
+append_globs_nl() {
+    [ -n "$1" ] || return 0
+    mkdir -p "${SLIM_DIR}"
+    tmp="${LOCAL_CONF}.tmp.$$"
+    all=""
+    if [ -s "${LOCAL_CONF}" ]; then
+        state=0
+        while IFS= read -r line; do
+            trimmed="${line#"${line%%[! 	]*}"}"
+            case "$trimmed" in
+                ""|\#*) continue ;;
+                "FILES_IGNORE_GLOB = [")
+                    [ "$state" -eq 0 ] || unmanaged_local
+                    state=1
+                    continue
+                    ;;
+                "];")
+                    [ "$state" -eq 1 ] || unmanaged_local
+                    state=2
+                    continue
+                    ;;
+                \"*\",)
+                    [ "$state" -eq 1 ] || unmanaged_local
+                    pat="${trimmed#\"}"
+                    pat="${pat%\",}"
+                    ;;
+                \"*\")
+                    [ "$state" -eq 1 ] || unmanaged_local
+                    pat="${trimmed#\"}"
+                    pat="${pat%\"}"
+                    ;;
+                *)
+                    unmanaged_local
+                    ;;
+            esac
+            [ -n "$pat" ] || unmanaged_local
+            case "$pat" in
+                *\"*) unmanaged_local ;;
+            esac
+            case "${NL}${all}" in
+                *"${NL}${pat}${NL}"*) ;;
+                *) all="${all}${pat}${NL}" ;;
+            esac
+        done < "${LOCAL_CONF}"
+        [ "$state" -eq 2 ] || unmanaged_local
+    fi
+    while IFS= read -r pat; do
+        [ -n "$pat" ] || continue
+        case "${NL}${all}" in
+            *"${NL}${pat}${NL}"*) ;;
+            *) all="${all}${pat}${NL}" ;;
+        esac
+    done <<EOF
+$1
+EOF
+    {
+        printf '# Managed by pkg-slim; do not edit by hand.\n'
+        printf 'FILES_IGNORE_GLOB = [\n'
+        while IFS= read -r pat; do
+            [ -n "$pat" ] && printf '    "%s",\n' "$pat"
+        done <<EOF
+$all
+EOF
+        printf '];\n'
+    } > "$tmp" || {
+        rm -f "$tmp"
+        die "failed to write ${LOCAL_CONF}"
+    }
+    mv -f "$tmp" "${LOCAL_CONF}"
+}
+
+link_tier() {
+    tf="$1"
+    slim_parent=$(dirname "${SLIM_DIR}")
+    avail_parent=$(dirname "${AVAIL_DIR}")
+    if [ "$slim_parent" = "$avail_parent" ]; then
+        target="../$(basename "${AVAIL_DIR}")/${tf}"
+    else
+        target="${AVAIL_DIR}/${tf}"
+    fi
+    ln -sf "$target" "${SLIM_DIR}/${tf}"
+}
+
+cmd_enable() {
+    tiers_list=""
+    globs_nl=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --ignore-dir)
+                [ "$#" -ge 2 ] || usage_err "--ignore-dir requires a directory"
+                g=$(normalize_dir "$2") || exit 64
+                globs_nl="${globs_nl}${g}${NL}"
+                shift 2
+                ;;
+            --ignore-dir=*)
+                g=$(normalize_dir "${1#--ignore-dir=}") || exit 64
+                globs_nl="${globs_nl}${g}${NL}"
+                shift
+                ;;
+            --ignore)
+                [ "$#" -ge 2 ] || usage_err "--ignore requires a glob"
+                validate_glob "$2" || exit 64
+                globs_nl="${globs_nl}$2${NL}"
+                shift 2
+                ;;
+            --ignore=*)
+                validate_glob "${1#--ignore=}" || exit 64
+                globs_nl="${globs_nl}${1#--ignore=}${NL}"
+                shift
+                ;;
+            -*)
+                usage_err "unknown option: $1"
+                ;;
+            *)
+                tier_file "$1" >/dev/null || usage_err "unknown tier: $1 (expected docs, dev, toolchain)"
+                tiers_list="${tiers_list:+${tiers_list} }$1"
+                shift
+                ;;
+        esac
+    done
+
+    [ -n "$tiers_list" ] || tiers_list="docs dev toolchain"
+    for t in $tiers_list; do
+        tf=$(tier_file "$t")
+        [ -f "${AVAIL_DIR}/${tf}" ] || die "missing tier template: ${AVAIL_DIR}/${tf}"
+    done
+
+    mkdir -p "${SLIM_DIR}"
+    for tf in 10-docs.conf 20-dev.conf 30-toolchain.conf; do
+        rm -f "${SLIM_DIR}/${tf}"
+    done
+    for t in $tiers_list; do
+        tf=$(tier_file "$t")
+        link_tier "$tf"
+        if [ "$t" = "docs" ]; then
+            mkdir -p "${INFO_DIR}"
+        fi
+    done
+
+    append_globs_nl "$globs_nl"
+}
+
+cmd_ignore_dir() {
+    [ "$#" -ge 1 ] || usage_err "ignore-dir requires at least one directory"
+    globs_nl=""
+    for d in "$@"; do
+        g=$(normalize_dir "$d") || exit 64
+        globs_nl="${globs_nl}${g}${NL}"
+    done
+    append_globs_nl "$globs_nl"
+}
+
+cmd_ignore() {
+    [ "$#" -ge 1 ] || usage_err "ignore requires at least one glob"
+    globs_nl=""
+    for pat in "$@"; do
+        validate_glob "$pat" || exit 64
+        globs_nl="${globs_nl}${pat}${NL}"
+    done
+    append_globs_nl "$globs_nl"
+}
+
+cmd_disable() {
+    [ "$#" -eq 0 ] || usage_err "disable takes no arguments"
+    rm -f "${SLIM_DIR}"/*.conf
+}
+
+cmd_status() {
+    [ "$#" -eq 0 ] || usage_err "status takes no arguments"
+    active=""
+    if [ -d "${SLIM_DIR}" ]; then
+        for f in "${SLIM_DIR}"/*.conf; do
+            [ -e "$f" ] || continue
+            b=$(basename "$f")
+            active="${active:+${active}, }${b}"
+        done
+    fi
+    if [ -n "$active" ]; then
+        printf 'status: enabled (%s)\n' "$active"
+    else
+        printf 'status: disabled\n'
+    fi
+
+    globs=$("${PKG_BIN}" config FILES_IGNORE_GLOB) || die "${PKG_BIN} config FILES_IGNORE_GLOB failed"
+    count=0
+    if [ -n "$globs" ]; then
+        count=$(printf '%s\n' "$globs" | awk 'NF { c++ } END { print c + 0 }')
+    fi
+    printf 'patterns: %s\n' "$count"
+    if [ -n "$globs" ]; then
+        printf '%s\n' "$globs" | while IFS= read -r pat; do
+            [ -n "$pat" ] && printf '  %s\n' "$pat"
+        done
+    fi
+    if [ -n "$active" ] && [ "$count" -eq 0 ]; then
+        die "drop-ins present (${active}) but ${PKG_BIN} reports 0 FILES_IGNORE_GLOB patterns (check pkg.conf)"
+    fi
+}
+
+main() {
+    [ "$#" -ge 1 ] || usage_err "missing command"
+    cmd="$1"
+    shift
+    case "$cmd" in
+        enable) cmd_enable "$@" ;;
+        ignore-dir) cmd_ignore_dir "$@" ;;
+        ignore) cmd_ignore "$@" ;;
+        disable) cmd_disable "$@" ;;
+        status) cmd_status "$@" ;;
+        -h|--help|help) usage ;;
+        *) usage_err "unknown command: $cmd" ;;
+    esac
+}
+
+main "$@"
