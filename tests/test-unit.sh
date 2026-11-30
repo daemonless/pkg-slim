@@ -76,7 +76,11 @@ assert_contains "$out" "status: enabled (10-docs.conf, 20-dev.conf, 30-toolchain
 assert_contains "$out" "  /usr/local/share/doc/*"
 assert_contains "$out" "  /usr/local/lib/*.a"
 assert_contains "$out" "  /usr/local/lib/python*/test/*"
+assert_contains "$out" "  /usr/local/share/gir-1.0/*"
+assert_contains "$out" "  /usr/local/openjdk*/jmods/*"
 assert_contains "$out" "  /usr/local/llvm*/bin/*"
+assert_contains "$out" "  /usr/local/lib/gcc*/libgccjit*"
+assert_contains "$out" "  /usr/local/lib/libopcodes*"
 
 echo "=== Unit 3: enable docs toolchain removes 20-dev.conf ==="
 sh "${SLIM_BIN}" enable docs toolchain

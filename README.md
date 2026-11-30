@@ -9,8 +9,8 @@ The package installs its config template at `/usr/local/share/pkg-slim/pkg.conf`
 Templates live in `/usr/local/etc/pkg/daemonless-slim.available/`:
 
 - `10-docs.conf` (`docs`): `/usr/local/share/doc`, man pages, examples, info pages
-- `20-dev.conf` (`dev`): `/usr/local/include`, `libdata/pkgconfig`, `*.a` static archives, Python stdlib `test/`, `idlelib/`, and `turtledemo/`
-- `30-toolchain.conf` (`toolchain`): LLVM/Clang, GCC, and GNU binutils compilers, internal passes, and cross binaries while preserving `libLLVM*.so*` and `/usr/local/lib/gcc*/lib*.so*`
+- `20-dev.conf` (`dev`): `/usr/local/include`, `libdata/pkgconfig`, `*.a` static archives, Python stdlib `test/`, `idlelib/`, and `turtledemo/`, `gir-1.0`, and OpenJDK `jmods`/`src.zip`/`ct.sym`/`demo`/`include`
+- `30-toolchain.conf` (`toolchain`): LLVM/Clang, GCC (`libgccjit*` included), and GNU binutils (`libopcodes*`/`libbfd*` included) compilers, internal passes, and cross binaries while preserving `libLLVM*.so*` and `/usr/local/lib/gcc*/lib*.so*`
 
 ## Commands
 
