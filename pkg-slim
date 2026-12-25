@@ -52,6 +52,40 @@ tier_file() {
     esac
 }
 
+trim_slashes() {
+    p="$1"
+    while :; do
+        case "$p" in
+            /) break ;;
+            */) p="${p%/}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$p"
+}
+
+dir_name() {
+    p=$(trim_slashes "$1")
+    case "$p" in
+        /) printf '/\n' ;;
+        */*)
+            p="${p%/*}"
+            [ -n "$p" ] || p="/"
+            printf '%s\n' "$p"
+            ;;
+        *) printf '.\n' ;;
+    esac
+}
+
+base_name() {
+    p=$(trim_slashes "$1")
+    case "$p" in
+        /) printf '/\n' ;;
+        */*) printf '%s\n' "${p##*/}" ;;
+        *) printf '%s\n' "$p" ;;
+    esac
+}
+
 check_safe_path() {
     kind="$1"
     val="$2"
@@ -204,10 +238,10 @@ EOF
 
 link_tier() {
     tf="$1"
-    slim_parent=$(dirname "${SLIM_DIR}")
-    avail_parent=$(dirname "${AVAIL_DIR}")
+    slim_parent=$(dir_name "${SLIM_DIR}")
+    avail_parent=$(dir_name "${AVAIL_DIR}")
     if [ "$slim_parent" = "$avail_parent" ]; then
-        target="../$(basename "${AVAIL_DIR}")/${tf}"
+        target="../$(base_name "${AVAIL_DIR}")/${tf}"
     else
         target="${AVAIL_DIR}/${tf}"
     fi
@@ -304,7 +338,7 @@ cmd_status() {
     if [ -d "${SLIM_DIR}" ]; then
         for f in "${SLIM_DIR}"/*.conf; do
             [ -e "$f" ] || continue
-            b=$(basename "$f")
+            b=$(base_name "$f")
             active="${active:+${active}, }${b}"
         done
     fi
@@ -317,13 +351,20 @@ cmd_status() {
     globs=$("${PKG_BIN}" config FILES_IGNORE_GLOB) || die "${PKG_BIN} config FILES_IGNORE_GLOB failed"
     count=0
     if [ -n "$globs" ]; then
-        count=$(printf '%s\n' "$globs" | awk 'NF { c++ } END { print c + 0 }')
+        while IFS= read -r pat; do
+            trimmed="${pat#"${pat%%[! 	]*}"}"
+            [ -n "$trimmed" ] && count=$((count + 1))
+        done <<EOF
+$globs
+EOF
     fi
     printf 'patterns: %s\n' "$count"
     if [ -n "$globs" ]; then
-        printf '%s\n' "$globs" | while IFS= read -r pat; do
+        while IFS= read -r pat; do
             [ -n "$pat" ] && printf '  %s\n' "$pat"
-        done
+        done <<EOF
+$globs
+EOF
     fi
     if [ -n "$active" ] && [ "$count" -eq 0 ]; then
         die "drop-ins present (${active}) but ${PKG_BIN} reports 0 FILES_IGNORE_GLOB patterns (check pkg.conf)"

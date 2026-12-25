@@ -73,6 +73,8 @@ sh "${SLIM_BIN}" enable
 [ -d "${PKG_SLIM_INFO_DIR}" ] || fail "info dir not created"
 out=$(sh "${SLIM_BIN}" status)
 assert_contains "$out" "status: enabled (10-docs.conf, 20-dev.conf, 30-toolchain.conf)"
+assert_contains "$out" "  /usr/share/man/*"
+assert_contains "$out" "  /usr/share/openssl/man/*"
 assert_contains "$out" "  /usr/local/share/doc/*"
 assert_contains "$out" "  /usr/local/lib/*.a"
 assert_contains "$out" "  /usr/local/lib/python*/test/*"
@@ -81,6 +83,9 @@ assert_contains "$out" "  /usr/local/openjdk*/jmods/*"
 assert_contains "$out" "  /usr/local/llvm*/bin/*"
 assert_contains "$out" "  /usr/local/lib/gcc*/libgccjit*"
 assert_contains "$out" "  /usr/local/lib/libopcodes*"
+assert_contains "$out" "  /usr/local/lib/libctf*"
+assert_contains "$out" "  /usr/local/lib/libsframe*"
+assert_contains "$out" "  /usr/local/lib/bfd-plugins/*"
 
 echo "=== Unit 3: enable docs toolchain removes 20-dev.conf ==="
 sh "${SLIM_BIN}" enable docs toolchain
@@ -240,4 +245,23 @@ sh "${SLIM_BIN}" ignore '/usr/local/share/zsh/*'
 head -n 1 "${PKG_SLIM_DIR}/90-local.conf" | grep -Fq "# Managed by pkg-slim" || fail "missing managed header after zero-byte 90-local.conf"
 grep -Fq '"/usr/local/share/zsh/*",' "${PKG_SLIM_DIR}/90-local.conf" || fail "missing zsh glob after zero-byte 90-local.conf"
 
-echo "ALL 12 UNIT TESTS PASSED"
+echo "=== Unit 13: bare freebsd-runtime PATH (no dirname, basename, or awk) ==="
+BARE_BIN="${TMP}/bare-bin"
+mkdir -p "${BARE_BIN}"
+for tool in sh mkdir rm mv ln tr chmod; do
+    tool_path=$(command -v "$tool")
+    ln -sf "$tool_path" "${BARE_BIN}/${tool}"
+done
+cat > "${BARE_BIN}/pkg" << 'EOF'
+#!/bin/sh
+[ "${1:-}" = "config" ] && [ "${2:-}" = "FILES_IGNORE_GLOB" ] || exit 1
+printf '/usr/share/man/*\n/usr/share/openssl/man/*\n/usr/local/share/doc/*\n'
+EOF
+chmod +x "${BARE_BIN}/pkg"
+PATH="${BARE_BIN}" PKG_SLIM_PKG_BIN="${BARE_BIN}/pkg" "${BARE_BIN}/sh" "${SLIM_BIN}" enable docs
+bare_out=$(PATH="${BARE_BIN}" PKG_SLIM_PKG_BIN="${BARE_BIN}/pkg" "${BARE_BIN}/sh" "${SLIM_BIN}" status)
+assert_contains "$bare_out" "status: enabled (10-docs.conf, 90-local.conf)"
+assert_contains "$bare_out" "patterns: 3"
+PATH="${BARE_BIN}" PKG_SLIM_PKG_BIN="${BARE_BIN}/pkg" "${BARE_BIN}/sh" "${SLIM_BIN}" disable
+
+echo "ALL 13 UNIT TESTS PASSED"

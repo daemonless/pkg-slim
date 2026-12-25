@@ -7,6 +7,11 @@ fail() {
 }
 
 echo "=== PHASE 1: Build and install pkg-slim package and verify opt-in default ==="
+if pkg info -e pkg-slim; then
+    pkg-slim disable
+    rm -f /usr/local/etc/pkg.conf
+    pkg delete -fy pkg-slim
+fi
 IFS= read -r expected_ver < /src/VERSION
 pkg_file=$(sh /src/pkg/build.sh /tmp)
 [ -f "$pkg_file" ] || fail "expected built package file: $pkg_file"
@@ -44,6 +49,8 @@ echo "=== PHASE 2: pkg-slim enable + postgresql18 + pgvector + ffmpeg + openblas
 pkg-slim enable --ignore-dir /usr/local/share/zsh
 globs=$(pkg config FILES_IGNORE_GLOB)
 for expected in \
+    "/usr/share/man/*" \
+    "/usr/share/openssl/man/*" \
     "/usr/local/share/man/*" \
     "/usr/local/include/*" \
     "/usr/local/llvm*/bin/*" \
@@ -57,7 +64,8 @@ do
     esac
 done
 
-pkg install -y postgresql18-server postgresql18-client postgresql18-pgvector ffmpeg openblas
+pkg install -y FreeBSD-bmake postgresql18-server postgresql18-client postgresql18-pgvector ffmpeg openblas
+pkg install -f -y FreeBSD-dhclient FreeBSD-openssl
 pkg check -s -a
 
 echo "--- Measuring sizes after slim install (disk / apparent) ---"
@@ -74,9 +82,15 @@ for gone in \
     /usr/local/bin/g++14 \
     /usr/local/bin/gfortran14 \
     /usr/local/bin/ld.bfd \
+    /usr/local/lib/libctf.so \
+    /usr/local/lib/libsframe.so \
+    /usr/local/lib/bfd-plugins \
     /usr/local/include/postgresql \
     /usr/local/include/libavcodec \
-    /usr/local/share/doc/postgresql
+    /usr/local/share/doc/postgresql \
+    /usr/share/man/man1/make.1.gz \
+    /usr/share/man/man8/dhclient.8.gz \
+    /usr/share/openssl/man/man1/CA.pl.1.gz
 do
     [ ! -e "$gone" ] || fail "expected stripped path to be absent: $gone"
 done
@@ -160,8 +174,11 @@ case "$disable_out" in
 esac
 [ -z "$(pkg config FILES_IGNORE_GLOB)" ] || fail "expected empty FILES_IGNORE_GLOB after disable"
 
-pkg install -f -y tree gcc14 llvm19
+pkg install -f -y tree FreeBSD-bmake FreeBSD-dhclient FreeBSD-openssl gcc14 llvm19
 [ -f /usr/local/share/man/man1/tree.1.gz ] || fail "tree man page should return after disable"
+[ -f /usr/share/man/man1/make.1.gz ] || fail "bmake man page should return after disable"
+[ -f /usr/share/man/man8/dhclient.8.gz ] || fail "dhclient man page should return after disable"
+[ -f /usr/share/openssl/man/man1/CA.pl.1.gz ] || fail "openssl man page should return after disable"
 gcc_v=$(/usr/local/bin/gcc14 --version)
 printf '%s\n' "$gcc_v" | head -n 1
 clang_v=$(/usr/local/llvm19/bin/clang-19 --version)
