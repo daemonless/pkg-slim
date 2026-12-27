@@ -77,7 +77,8 @@ assert_contains "$out" "  /usr/share/man/*"
 assert_contains "$out" "  /usr/share/openssl/man/*"
 assert_contains "$out" "  /usr/local/share/doc/*"
 assert_contains "$out" "  /usr/local/lib/*.a"
-assert_contains "$out" "  /usr/local/lib/python*/test/*"
+assert_contains "$out" "  /usr/local/lib/python3.[0-9]/test/*"
+assert_contains "$out" "  /usr/local/lib/python3.[0-9][0-9]/test/*"
 assert_contains "$out" "  /usr/local/share/gir-1.0/*"
 assert_contains "$out" "  /usr/local/openjdk*/jmods/*"
 assert_contains "$out" "  /usr/local/llvm*/bin/*"
@@ -264,4 +265,37 @@ assert_contains "$bare_out" "status: enabled (10-docs.conf, 90-local.conf)"
 assert_contains "$bare_out" "patterns: 3"
 PATH="${BARE_BIN}" PKG_SLIM_PKG_BIN="${BARE_BIN}/pkg" "${BARE_BIN}/sh" "${SLIM_BIN}" disable
 
-echo "ALL 13 UNIT TESTS PASSED"
+echo "=== Unit 14: 20-dev.conf Python globs strip stdlib only, not site-packages/*/test ==="
+matches_dev_glob() {
+    target="$1"
+    while IFS= read -r pat; do
+        [ -n "$pat" ] || continue
+        # sh case matches fnmatch(3) without FNM_PATHNAME (same as pkg FILES_IGNORE_GLOB)
+        # shellcheck disable=SC2254
+        case "$target" in
+            $pat) return 0 ;;
+        esac
+    done <<EOF
+$(awk -F'"' '/^[[:space:]]*"/ { print $2 }' "${ROOT}/conf/20-dev.conf")
+EOF
+    return 1
+}
+for p in \
+    /usr/local/lib/python3.9/test/test_os.py \
+    /usr/local/lib/python3.12/test/test_os.py \
+    /usr/local/lib/python3.12/idlelib/idle.py \
+    /usr/local/lib/python3.12/turtledemo/clock.py
+do
+    matches_dev_glob "$p" || fail "expected 20-dev.conf to strip stdlib path: $p"
+done
+for p in \
+    /usr/local/lib/python3.12/site-packages/django/test/__init__.py \
+    /usr/local/lib/python3.12/site-packages/django/test/client.py \
+    /usr/local/lib/python3.12/site-packages/wagtail/test/utils.py
+do
+    if matches_dev_glob "$p"; then
+        fail "20-dev.conf must not match site-packages path: $p"
+    fi
+done
+
+echo "ALL 14 UNIT TESTS PASSED"
